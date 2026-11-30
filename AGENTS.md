@@ -23,9 +23,10 @@ Instructions for AI coding agents working on or deploying `thelaggingway/omarchy
 3. **Offline docs index:**
    - Check `/usr/share/doc/arch-wiki/html/en` before running `offline-agent-index`. If `arch-wiki-docs` is missing, ask the user before running `sudo pacman -S arch-wiki-docs`.
    - Note that Omarchy 4.5+ may not include `~/.local/share/omarchy/manual`; pass `--omarchy-manual <path>` if custom Omarchy docs exist elsewhere.
-4. **On-demand `systemd --user` service:**
+4. **On-demand `systemd --user` service (auto-load / auto-unload):**
    - Install `~/.config/systemd/user/omarchy-offline-llm.service` with an absolute `ExecStart=%h/.local/bin/llama-server -m %h/.local/share/offline-agent/models/lfm3-omarchy-v1.0-Q4_K_M.gguf --host 127.0.0.1 --port 8080 -c 4096 --jinja`.
-   - Leave the unit `disabled` on boot unless the user asks to enable it.
+   - Leave the unit `disabled` on boot so the model uses zero idle RAM/VRAM.
+   - `offline-agent` automatically starts `omarchy-offline-llm.service` when stopped, waits for `/health`, and stops it on exit (`--keep-server` keeps it running; `--no-auto-server` disables auto-management; `--service` / `OFFLINE_AGENT_SERVICE` overrides the unit name).
 
 ## Safety Invariants (Do Not Weaken)
 - Never weaken `SECRET_PATTERNS`, `UNSAFE_SHELL_RE`, or `ALLOWED_BASE_CMDS` in `src/offline_agent/cli.py` without explicit justification and updating `docs/SAFETY.md`.

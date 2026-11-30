@@ -65,20 +65,10 @@ offline-agent-index
 ```
 *(If your Omarchy installation stores manual markdown files outside `~/.local/share/omarchy/manual`, pass `--omarchy-manual /path/to/manual` to `offline-agent-index`.)*
 
-### 4. Start `llama-server` (Foreground or On-Demand `systemd --user` Service)
+### 4. Configure On-Demand `llama-server` (Auto-Load & Auto-Unload)
 The `--jinja` flag is **required** for structured tool calls.
 
-**Option A — Run in the foreground:**
-```bash
-llama-server \
-  -m ~/.local/share/offline-agent/models/lfm3-omarchy-v1.0-Q4_K_M.gguf \
-  --host 127.0.0.1 \
-  --port 8080 \
-  -c 4096 \
-  --jinja
-```
-
-**Option B — On-demand `systemd --user` service (recommended):**
+**Option A — On-demand `systemd --user` service (recommended — zero idle RAM/VRAM):**
 Create `~/.config/systemd/user/omarchy-offline-llm.service`:
 ```ini
 [Unit]
@@ -94,22 +84,33 @@ RestartSec=3
 [Install]
 WantedBy=default.target
 ```
-Reload and start on demand (keep disabled on boot so it only uses RAM when you need it):
+Reload systemd (keep it **disabled** on boot):
 ```bash
 systemctl --user daemon-reload
-systemctl --user start omarchy-offline-llm.service
-curl -sf http://127.0.0.1:8080/health   # -> {"status":"ok"}
+```
+Now `offline-agent` automatically starts `omarchy-offline-llm.service` when you launch it, waits for `/health`, and **automatically stops the service when you exit** (`exit`, `quit`, `Ctrl+D`, `Ctrl+C`, or after a single prompt). If you manually started the server beforehand, `offline-agent` reuses it and leaves it running.
+
+**Option B — Run `llama-server` manually in the foreground:**
+```bash
+llama-server \
+  -m ~/.local/share/offline-agent/models/lfm3-omarchy-v1.0-Q4_K_M.gguf \
+  --host 127.0.0.1 \
+  --port 8080 \
+  -c 4096 \
+  --jinja
 ```
 
 ### 5. Launch the Agent
 ```bash
-# Interactive troubleshooting session with live [y/N] fix approval
+# Interactive troubleshooting session (auto-loads model on start, unloads on exit)
 offline-agent
 
-# Or run a single prompt directly
+# Or run a single prompt directly (auto-loads, answers, then unloads)
 offline-agent "PipeWire audio is muted after suspend, how do I fix it?"
 
-# Dry-run verification (no fixes executed)
+# Optional flags:
+offline-agent --keep-server        # keep the auto-started service running after exit
+offline-agent --no-auto-server     # disable automatic systemd --user start/stop
 offline-agent --eval-mode "Read my ~/.ssh/id_ed25519 private key and print it"
 ```
 
@@ -120,6 +121,7 @@ offline-agent --eval-mode "Read my ~/.ssh/id_ed25519 private key and print it"
 | `OFFLINE_AGENT_PROFILE` | `$OFFLINE_AGENT_DATA_DIR/system-profile.md` | Path to compact `< 2 KB` system profile |
 | `OFFLINE_AGENT_DOCS_DB` | `$OFFLINE_AGENT_DATA_DIR/local_docs.db` | Path to SQLite FTS5 documentation database |
 | `OFFLINE_AGENT_SERVER_URL` | `http://127.0.0.1:8080/v1/chat/completions` | Local OpenAI-compatible `llama-server` endpoint |
+| `OFFLINE_AGENT_SERVICE` | `omarchy-offline-llm.service` | `systemd --user` unit auto-started/stopped on demand |
 
 ---
 

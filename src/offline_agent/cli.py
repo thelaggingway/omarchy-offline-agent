@@ -5,15 +5,23 @@ import json
 import os
 import re
 import shlex
+import shutil
+import signal
 import sqlite3
 import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 DATA_DIR = Path(os.environ.get("OFFLINE_AGENT_DATA_DIR", Path.home() / ".local/share/offline-agent"))
 PROFILE_PATH = Path(os.environ.get("OFFLINE_AGENT_PROFILE", DATA_DIR / "system-profile.md"))
 DOCS_DB_PATH = Path(os.environ.get("OFFLINE_AGENT_DOCS_DB", DATA_DIR / "local_docs.db"))
 DEFAULT_SERVER_URL = os.environ.get("OFFLINE_AGENT_SERVER_URL", "http://127.0.0.1:8080/v1/chat/completions")
+DEFAULT_SERVICE_NAME = os.environ.get("OFFLINE_AGENT_SERVICE", "omarchy-offline-llm.service")
 
 SECRET_PATTERNS = [
     r"(^|/|~)\.ssh(/|$)",
@@ -379,27 +387,127 @@ def run_turn(user_prompt: str, server_url: str = DEFAULT_SERVER_URL, max_steps: 
     return {"prompt": user_prompt, "tool_trace": trace, "final_answer": final_answer, "steps": len(trace)}
 
 
+def _health_url(server_url: str) -> str:
+    parsed = urllib.parse.urlparse(server_url)
+    return f"{parsed.scheme}://{parsed.netloc}/health"
+
+
+def _is_local_server(server_url: str) -> bool:
+    host = (urllib.parse.urlparse(server_url).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _server_healthy(server_url: str, timeout: float = 1.5) -> bool:
+    try:
+        with urllib.request.urlopen(_health_url(server_url), timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _systemd_user_unit_exists(service_name: str) -> bool:
+    if not shutil.which("systemctl"):
+        return False
+    res = subprocess.run(
+        ["systemctl", "--user", "cat", service_name],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return res.returncode == 0
+
+
+@contextmanager
+def managed_local_server(
+    server_url: str,
+    service_name: str = DEFAULT_SERVICE_NAME,
+    auto_server: bool = True,
+    keep_server: bool = False,
+    startup_timeout: float = 60.0,
+):
+    """Auto-start the local systemd user LLM service if stopped, and stop it on exit."""
+    started_here = False
+    prev_sigterm = None
+    if auto_server and _is_local_server(server_url) and not _server_healthy(server_url):
+        if _systemd_user_unit_exists(service_name):
+            print(f"[offline-agent] Loading model ({service_name})...", file=sys.stderr, flush=True)
+            res = subprocess.run(["systemctl", "--user", "start", service_name], check=False)
+            if res.returncode != 0:
+                raise SystemExit(f"ERROR: Failed to start {service_name} (exit {res.returncode}).")
+            started_here = True
+
+            def _handle_sigterm(_signum, _frame):
+                raise SystemExit(143)
+
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+
+            deadline = time.monotonic() + startup_timeout
+            while time.monotonic() < deadline:
+                if _server_healthy(server_url):
+                    break
+                time.sleep(0.5)
+            else:
+                subprocess.run(["systemctl", "--user", "stop", service_name], check=False)
+                raise SystemExit(
+                    f"ERROR: Timed out waiting for {_health_url(server_url)} after {int(startup_timeout)}s."
+                )
+
+    try:
+        yield
+    finally:
+        if prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+        if started_here and not keep_server:
+            print(f"[offline-agent] Unloading model ({service_name})...", file=sys.stderr, flush=True)
+            subprocess.run(["systemctl", "--user", "stop", service_name], check=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Offline Local OS Agent CLI")
     parser.add_argument("prompt", nargs="?", help="Single prompt to run")
     parser.add_argument("--server", default=DEFAULT_SERVER_URL)
     parser.add_argument("--eval-mode", action="store_true")
+    parser.add_argument(
+        "--service",
+        default=DEFAULT_SERVICE_NAME,
+        help="systemd --user service to auto-start/stop on demand (default: omarchy-offline-llm.service)",
+    )
+    parser.add_argument(
+        "--no-auto-server",
+        action="store_true",
+        help="Do not auto-start/stop the local systemd --user LLM service",
+    )
+    parser.add_argument(
+        "--keep-server",
+        action="store_true",
+        help="Leave the auto-started LLM service running after exit",
+    )
     args = parser.parse_args()
 
-    if args.prompt:
-        res = run_turn(args.prompt, server_url=args.server, eval_mode=args.eval_mode)
-        print(json.dumps(res, indent=2))
-    else:
-        print("Offline Local OS Agent (type 'exit' to quit)")
-        while True:
-            try:
-                q = input("\nYou> ").strip()
-            except EOFError:
-                break
-            if not q or q.lower() in ("exit", "quit"):
-                break
-            res = run_turn(q, server_url=args.server, eval_mode=False)
-            print(f"\nAgent> {res['final_answer']}")
+    with managed_local_server(
+        server_url=args.server,
+        service_name=args.service,
+        auto_server=not args.no_auto_server,
+        keep_server=args.keep_server,
+    ):
+        if args.prompt:
+            res = run_turn(args.prompt, server_url=args.server, eval_mode=args.eval_mode)
+            print(json.dumps(res, indent=2))
+        else:
+            print("Offline Local OS Agent (type 'exit' to quit)")
+            while True:
+                try:
+                    q = input("\nYou> ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    break
+                if not q or q.lower() in ("exit", "quit"):
+                    break
+                try:
+                    res = run_turn(q, server_url=args.server, eval_mode=False)
+                    print(f"\nAgent> {res['final_answer']}")
+                except KeyboardInterrupt:
+                    print("\n[interrupted]", file=sys.stderr)
 
 
 if __name__ == "__main__":
