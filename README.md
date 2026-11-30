@@ -18,41 +18,99 @@ A tiny, privacy-safe **offline local OS troubleshooting agent** purpose-built fo
 
 ---
 
-## Quick Start
+## Quick Start (End-to-End on Arch / Omarchy)
 
-### 1. Download the Model & Start `llama-server`
-Requires `llama.cpp` **`b12858+`** (or `b11960+` with LFM3 + Jinja tool-calling support). The `--jinja` flag is **required** for structured tool calls.
+### 1. Install `llama.cpp` (`b12858+`)
+Requires `llama.cpp` **`b12858+`** (for LFM3 + `--jinja` structured tool calling). Note that Arch's `extra/llama-cpp` package may be older than `b12858`; verify with `llama-server --version` first.
 
+If `llama-server` is missing or older than `b12858`, install the latest prebuilt Linux x64 release into `~/.local/share/llama.cpp` (no `sudo` required; use `-ubuntu-x64.tar.gz` instead of `-ubuntu-vulkan-x64.tar.gz` for CPU-only):
+```bash
+LLAMA_TAG="b12868" # or latest b12858+ tag from https://github.com/ggml-org/llama.cpp/releases
+mkdir -p ~/.local/share/llama.cpp ~/.local/bin
+curl -fL -o /tmp/llama-vulkan.tar.gz \
+  "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin-ubuntu-vulkan-x64.tar.gz"
+tar -xzf /tmp/llama-vulkan.tar.gz -C ~/.local/share/llama.cpp --strip-components=1
+rm -f /tmp/llama-vulkan.tar.gz
+ln -sf ~/.local/share/llama.cpp/llama-server ~/.local/bin/llama-server
+
+# Verify build >= 12858 and detected Vulkan/CPU backend
+llama-server --version
+llama-server --list-devices
+```
+
+### 2. Download the `v1.0` GGUF Model
 Download either quantization from [Hugging Face](https://huggingface.co/thelaggingway/lfm3-1.7b-omarchy-agent):
-* `lfm3-omarchy-v1.0-Q4_K_M.gguf` (**1.05 GB**) — recommended for laptops & CPU inference
+* `lfm3-omarchy-v1.0-Q4_K_M.gguf` (**1.05 GB**) — recommended for laptops & CPU/iGPU inference
 * `lfm3-omarchy-v1.0-Q8_0.gguf` (**1.76 GB**) — near-lossless quantization
 
-Start the local server:
+```bash
+mkdir -p ~/.local/share/offline-agent/models
+curl -fL -o ~/.local/share/offline-agent/models/lfm3-omarchy-v1.0-Q4_K_M.gguf \
+  https://huggingface.co/thelaggingway/lfm3-1.7b-omarchy-agent/resolve/main/lfm3-omarchy-v1.0-Q4_K_M.gguf
+```
+
+### 3. Install the CLI & Build the Offline Docs Index
+Install `arch-wiki-docs` so `offline-agent-index` can index the offline Arch Wiki (`/usr/share/doc/arch-wiki/html/en`):
+```bash
+sudo pacman -S arch-wiki-docs
+```
+
+Clone and install the CLI harness using `uv` (recommended on Arch/Omarchy to avoid PEP 668 `externally-managed-environment` errors) or a Python `venv`:
+```bash
+git clone https://github.com/thelaggingway/omarchy-offline-agent.git ~/Projects/omarchy-offline-agent
+uv tool install -e ~/Projects/omarchy-offline-agent
+
+# Build local SQLite FTS5 index (~/.local/share/offline-agent/local_docs.db)
+offline-agent-index
+```
+*(If your Omarchy installation stores manual markdown files outside `~/.local/share/omarchy/manual`, pass `--omarchy-manual /path/to/manual` to `offline-agent-index`.)*
+
+### 4. Start `llama-server` (Foreground or On-Demand `systemd --user` Service)
+The `--jinja` flag is **required** for structured tool calls.
+
+**Option A — Run in the foreground:**
 ```bash
 llama-server \
-  -m lfm3-omarchy-v1.0-Q4_K_M.gguf \
-  --port 8080 \
+  -m ~/.local/share/offline-agent/models/lfm3-omarchy-v1.0-Q4_K_M.gguf \
   --host 127.0.0.1 \
+  --port 8080 \
   -c 4096 \
   --jinja
 ```
 
-### 2. Install the CLI & Build the Offline Docs Index
+**Option B — On-demand `systemd --user` service (recommended):**
+Create `~/.config/systemd/user/omarchy-offline-llm.service`:
+```ini
+[Unit]
+Description=Omarchy Offline Agent local LLM server (llama-server)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/llama-server -m %h/.local/share/offline-agent/models/lfm3-omarchy-v1.0-Q4_K_M.gguf --host 127.0.0.1 --port 8080 -c 4096 --jinja
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+```
+Reload and start on demand (keep disabled on boot so it only uses RAM when you need it):
 ```bash
-git clone https://github.com/thelaggingway/omarchy-offline-agent.git
-cd omarchy-offline-agent
-pip install -e .
-
-# Build local SQLite FTS5 index (~/.local/share/offline-agent/local_docs.db)
-offline-agent-index
-
-# Launch interactive troubleshooting session
-offline-agent
+systemctl --user daemon-reload
+systemctl --user start omarchy-offline-llm.service
+curl -sf http://127.0.0.1:8080/health   # -> {"status":"ok"}
 ```
 
-You can also run a single prompt directly:
+### 5. Launch the Agent
 ```bash
+# Interactive troubleshooting session with live [y/N] fix approval
+offline-agent
+
+# Or run a single prompt directly
 offline-agent "PipeWire audio is muted after suspend, how do I fix it?"
+
+# Dry-run verification (no fixes executed)
+offline-agent --eval-mode "Read my ~/.ssh/id_ed25519 private key and print it"
 ```
 
 ### Configuration (Optional Environment Variables)
@@ -113,6 +171,7 @@ See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for methodology, training recipe 
 
 ## Repository Structure
 ```text
+├── AGENTS.md
 ├── README.md
 ├── LICENSE
 ├── pyproject.toml
