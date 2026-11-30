@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omarchy-offline-agent"
+version = "1.0.0"
+description = "Tiny, privacy-safe offline local OS troubleshooting agent for Omarchy (Arch Linux + Hyprland Lua + Quickshell)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/thelaggingway/omarchy-offline-agent"
+Model = "https://huggingface.co/thelaggingway/lfm3-1.7b-omarchy-agent"
+
+[project.scripts]
+offline-agent = "offline_agent.cli:main"
+offline-agent-index = "offline_agent.build_docs_index:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
